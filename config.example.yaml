@@ -1,0 +1,11 @@
+# --name перекрывает name, --hermes-url перекрывает hermes.url.
+# system_prompt, timeout, api_key и state_file задаются только здесь.
+
+name: Arona
+system_prompt: |
+  Ты {name}, локальный компаньон. Отвечай коротко и по делу.
+hermes:
+  url: http://127.0.0.1:8642
+  api_key: change-me
+timeout: 15m
+state_file: ~/.local/state/arona/session.json

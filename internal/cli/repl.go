@@ -1,0 +1,240 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+	"time"
+
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/session"
+)
+
+// Options controls one REPL run.
+type Options struct {
+	NewSession bool
+	In         io.Reader
+	Out        io.Writer
+	Err        io.Writer
+}
+
+// Run is the text dialog. Hermes or model failures are printed and the prompt returns.
+func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options) error {
+	if opt.In == nil {
+		opt.In = os.Stdin
+	}
+	if opt.Out == nil {
+		opt.Out = os.Stdout
+	}
+	if opt.Err == nil {
+		opt.Err = os.Stderr
+	}
+
+	state, err := session.Load(cfg.StateFile)
+	if err != nil {
+		return err
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, probeTimeout(cfg.Timeout))
+	checkErr := client.Check(checkCtx)
+	cancel()
+	if checkErr != nil {
+		fmt.Fprintln(opt.Err, checkErr)
+	} else if err := openSession(ctx, cfg, client, opt, &state); err != nil {
+		fmt.Fprintln(opt.Err, err)
+	}
+
+	sc := bufio.NewScanner(opt.In)
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		fmt.Fprint(opt.Out, "> ")
+		if !sc.Scan() {
+			if err := sc.Err(); err != nil {
+				return err
+			}
+			fmt.Fprintln(opt.Out)
+			return nil
+		}
+		line := strings.TrimSpace(sc.Text())
+		switch line {
+		case "":
+			continue
+		case "/quit", "/exit":
+			return nil
+		case "/new":
+			if err := startNew(ctx, cfg, client, opt.Out, &state); err != nil {
+				fmt.Fprintln(opt.Err, err)
+			}
+		default:
+			if err := turn(ctx, cfg, client, opt, &state, line); err != nil {
+				fmt.Fprintln(opt.Err, err)
+			}
+		}
+	}
+}
+
+func openSession(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State) error {
+	if opt.NewSession {
+		return startNew(ctx, cfg, client, opt.Out, state)
+	}
+	if state.SessionID == "" {
+		return nil
+	}
+	msgs, err := loadMessages(ctx, cfg, client, state.SessionID)
+	if errors.Is(err, hermes.ErrNotFound) {
+		fmt.Fprintln(opt.Err, "Сессия не найдена.")
+		state.SessionID = ""
+		return session.Save(cfg.StateFile, *state)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(opt.Out, "Сессия %s\n", state.SessionID)
+	printHistory(opt.Out, cfg.Name, msgs)
+	return nil
+}
+
+func startNew(ctx context.Context, cfg config.Config, client *hermes.Client, out io.Writer, state *session.State) error {
+	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	id, err := client.CreateSession(reqCtx, "")
+	if err != nil {
+		return err
+	}
+	state.SessionID = id
+	if err := session.Save(cfg.StateFile, *state); err != nil {
+		return err
+	}
+	fmt.Fprintf(out, "Новая сессия %s\n", id)
+	return nil
+}
+
+func turn(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State, text string) error {
+	if state.SessionID == "" {
+		if err := startNew(ctx, cfg, client, opt.Out, state); err != nil {
+			return err
+		}
+	}
+	err := chat(ctx, cfg, client, opt, state.SessionID, text)
+	if !errors.Is(err, hermes.ErrNotFound) {
+		return err
+	}
+	fmt.Fprintln(opt.Err, "Сессия не найдена.")
+	state.SessionID = ""
+	if err := session.Save(cfg.StateFile, *state); err != nil {
+		return err
+	}
+	if err := startNew(ctx, cfg, client, opt.Out, state); err != nil {
+		return err
+	}
+	return chat(ctx, cfg, client, opt, state.SessionID, text)
+}
+
+func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, sessionID, text string) error {
+	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	view := &printer{out: opt.Out, name: cfg.Name}
+	err := client.Chat(reqCtx, sessionID, text, config.Instructions(cfg.SystemPrompt, cfg.Name), hermes.Events{
+		Delta:     view.delta,
+		Assistant: view.assistant,
+		End:       view.breakLine,
+		Tool:      view.tool,
+		Problem: func(text string) {
+			view.breakLine()
+			fmt.Fprintln(opt.Err, text)
+		},
+	})
+	view.breakLine()
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("ход превысил %s", cfg.Timeout)
+	}
+	return err
+}
+
+func loadMessages(ctx context.Context, cfg config.Config, client *hermes.Client, id string) ([]hermes.Message, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+	return client.Messages(reqCtx, id)
+}
+
+func printHistory(out io.Writer, name string, msgs []hermes.Message) {
+	for _, msg := range msgs {
+		text := strings.TrimRight(msg.Content, "\n")
+		switch msg.Role {
+		case "user":
+			if text != "" {
+				fmt.Fprintf(out, "Вы: %s\n", text)
+			}
+		case "assistant":
+			if text != "" {
+				fmt.Fprintf(out, "%s: %s\n", name, text)
+			}
+		case "tool":
+			label := msg.ToolName
+			if label == "" {
+				label = "tool"
+			}
+			fmt.Fprintf(out, "[tool] %s: %s\n", label, clip(text, 2000))
+		}
+	}
+}
+
+type printer struct {
+	out  io.Writer
+	name string
+	mid  bool
+}
+
+func (p *printer) delta(s string) {
+	if !p.mid {
+		fmt.Fprintf(p.out, "%s: ", p.name)
+		p.mid = true
+	}
+	fmt.Fprint(p.out, s)
+}
+
+func (p *printer) assistant(s string) {
+	p.breakLine()
+	fmt.Fprintf(p.out, "%s: %s\n", p.name, strings.TrimRight(s, "\n"))
+}
+
+func (p *printer) tool(phase, name, preview string) {
+	p.breakLine()
+	if name == "" {
+		name = "tool"
+	}
+	line := "[tool] " + phase + " " + name
+	if preview != "" {
+		line += ": " + clip(preview, 2000)
+	}
+	fmt.Fprintln(p.out, line)
+}
+
+func (p *printer) breakLine() {
+	if p.mid {
+		fmt.Fprintln(p.out)
+		p.mid = false
+	}
+}
+
+func probeTimeout(d time.Duration) time.Duration {
+	if d < 5*time.Second {
+		return d
+	}
+	return 5 * time.Second
+}
+
+func clip(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…"
+}
