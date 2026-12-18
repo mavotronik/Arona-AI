@@ -1,14 +1,18 @@
-COMMIT := $(shell git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
-DATE := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
-ifneq ($(shell git status --porcelain 2>/dev/null),)
-COMMIT := $(COMMIT)-dirty
-endif
+COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
+BUILD_DATE ?= $(shell date -u +%Y-%m-%d\ %H:%M)
 
 MODULE := git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo
-LDFLAGS := -X $(MODULE).Commit=$(COMMIT) -X $(MODULE).Date=$(DATE)
+LDFLAGS = -s -w -X $(MODULE).Commit=$(COMMIT) -X '$(MODULE).Date=$(BUILD_DATE)'
+GO_BUILD = CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)"
 
-.PHONY: build
-build:
-	@echo "commit $(COMMIT)"
-	@echo "built $(DATE)"
-	go build -ldflags "$(LDFLAGS)" -o arona ./cmd/arona
+.PHONY: build amd64 clean
+all: amd64
+
+build: amd64
+
+amd64:
+	@mkdir -p bin
+	GOOS=linux GOARCH=amd64 $(GO_BUILD) -o bin/arona-linux-amd64 ./cmd/arona
+
+clean:
+	rm -rf bin
