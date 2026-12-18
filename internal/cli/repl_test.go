@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/session"
@@ -123,8 +124,12 @@ func TestREPLShowsToolAndKeepsSessionsApart(t *testing.T) {
 	if len(f.chats) != 2 {
 		t.Fatalf("chats %+v", f.chats)
 	}
-	if !strings.HasPrefix(f.chats[0], "s-1 покажи файлы ") || !strings.Contains(f.chats[0], "Ты Луна.") {
+	stamp := "Клиент собран " + buildinfo.Date + " из коммита " + buildinfo.Commit + "."
+	if !strings.HasPrefix(f.chats[0], "s-1 покажи файлы ") || !strings.Contains(f.chats[0], "Ты Луна.") || !strings.Contains(f.chats[0], stamp) {
 		t.Fatalf("first turn %q", f.chats[0])
+	}
+	if !strings.Contains(f.chats[1], stamp) {
+		t.Fatalf("build stamp missing from next turn %q", f.chats[1])
 	}
 	if !strings.HasPrefix(f.chats[1], "s-2 ещё ") {
 		t.Fatalf("second turn %q", f.chats[1])

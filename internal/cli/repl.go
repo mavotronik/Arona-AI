@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/session"
@@ -137,11 +138,15 @@ func turn(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opt
 	return chat(ctx, cfg, client, opt, state.SessionID, text)
 }
 
+func instructions(cfg config.Config) string {
+	return config.Instructions(cfg.SystemPrompt, cfg.Name) + "\n" + buildinfo.Context()
+}
+
 func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, sessionID, text string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	view := &printer{out: opt.Out, name: cfg.Name}
-	err := client.Chat(reqCtx, sessionID, text, config.Instructions(cfg.SystemPrompt, cfg.Name), hermes.Events{
+	err := client.Chat(reqCtx, sessionID, text, instructions(cfg), hermes.Events{
 		Delta:     view.delta,
 		Assistant: view.assistant,
 		End:       view.breakLine,

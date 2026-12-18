@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/cli"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
@@ -20,6 +21,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	fmt.Fprintln(os.Stdout, buildinfo.Context())
 	client := hermes.New(cfg.HermesURL, cfg.APIKey)
 	err = cli.Run(context.Background(), cfg, client, cli.Options{
 		NewSession: flags.NewSession,
