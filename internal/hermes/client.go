@@ -25,6 +25,7 @@ type Events struct {
 	End       func()
 	Tool      func(phase, name, preview string)
 	Problem   func(text string)
+	Run       func(id string)
 }
 
 // Message is one transcript row worth showing.
@@ -211,6 +212,14 @@ func (c *Client) Chat(ctx context.Context, sessionID, message, instructions stri
 		events.Problem(text)
 	}
 	return ReadEvents(resp.Body, func(ev Event) error {
+		if events.Run != nil {
+			var meta struct {
+				RunID string `json:"run_id"`
+			}
+			if json.Unmarshal(ev.Data, &meta) == nil && meta.RunID != "" {
+				events.Run(meta.RunID)
+			}
+		}
 		switch ev.Name {
 		case "assistant.delta":
 			var payload struct {
@@ -262,6 +271,21 @@ func (c *Client) Chat(ctx context.Context, sessionID, message, instructions stri
 		}
 		return nil
 	})
+}
+
+// Stop asks Hermes to interrupt a running turn.
+func (c *Client) Stop(ctx context.Context, runID string) error {
+	path := "/v1/runs/" + url.PathEscape(runID) + "/stop"
+	resp, err := c.do(ctx, http.MethodPost, path, map[string]string{})
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return readAPIError(resp)
+	}
+	io.Copy(io.Discard, resp.Body)
+	return nil
 }
 
 // Event is one SSE frame.

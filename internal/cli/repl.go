@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
@@ -182,7 +184,7 @@ func showLogs(opt Options) {
 }
 
 func logTurnError(logger *applog.Logger, err error) {
-	if strings.Contains(err.Error(), "ход превысил") {
+	if errors.Is(err, errInterrupted) || strings.Contains(err.Error(), "ход превысил") {
 		logger.Warning(err.Error())
 		return
 	}
@@ -196,12 +198,32 @@ func instructions(cfg config.Config) string {
 func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, sessionID, text string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
+	var runMu sync.Mutex
+	runID := ""
+	stopWatch := watchInterrupt(cancel, func() {
+		runMu.Lock()
+		id := runID
+		runMu.Unlock()
+		if id == "" {
+			return
+		}
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = client.Stop(stopCtx, id)
+		stopCancel()
+	})
+	defer stopWatch()
+
 	view := &printer{out: opt.Out, name: cfg.Name, log: opt.Log}
 	err := client.Chat(reqCtx, sessionID, text, instructions(cfg), hermes.Events{
 		Delta:     view.delta,
 		Assistant: view.assistant,
 		End:       view.finish,
 		Tool:      view.tool,
+		Run: func(id string) {
+			runMu.Lock()
+			runID = id
+			runMu.Unlock()
+		},
 		Problem: func(text string) {
 			view.breakLine()
 			fmt.Fprintln(opt.Err, text)
@@ -209,10 +231,33 @@ func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opt
 		},
 	})
 	view.breakLine()
+	if reqCtx.Err() == context.Canceled && ctx.Err() == nil {
+		return errInterrupted
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("ход превысил %s", cfg.Timeout)
 	}
 	return err
+}
+
+var errInterrupted = errors.New("ход прерван")
+
+func watchInterrupt(cancel context.CancelFunc, stop func()) func() {
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			cancel()
+			stop()
+		case <-done:
+		}
+	}()
+	return func() {
+		signal.Stop(sig)
+		close(done)
+	}
 }
 
 func loadMessages(ctx context.Context, cfg config.Config, client *hermes.Client, id string) ([]hermes.Message, error) {

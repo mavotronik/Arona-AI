@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestChatSendsInstructionsWithoutModel(t *testing.T) {
@@ -90,6 +91,65 @@ func TestCheckHermesDown(t *testing.T) {
 	err := New(srv.URL, "secret").Check(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "Hermes недоступен") {
 		t.Fatalf("%v", err)
+	}
+}
+
+func TestChatCancelAndStop(t *testing.T) {
+	started := make(chan struct{})
+	var stopped string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/stop") {
+			stopped = r.URL.Path
+			io.WriteString(w, `{"status":"stopping"}`)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "event: run.started\ndata: {\"run_id\":\"run-1\"}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		close(started)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	gotRun := make(chan string, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- New(srv.URL, "secret").Chat(ctx, "s-1", "долго", "Ты Арона.", Events{
+			Run: func(id string) {
+				select {
+				case gotRun <- id:
+				default:
+				}
+			},
+		})
+	}()
+	<-started
+	var runID string
+	select {
+	case runID = <-gotRun:
+	case <-time.After(2 * time.Second):
+		t.Fatal("run id was not delivered")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("cancelled chat returned nil")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancelled chat did not return")
+	}
+	if runID != "run-1" {
+		t.Fatalf("run id %q", runID)
+	}
+	if err := New(srv.URL, "secret").Stop(context.Background(), runID); err != nil {
+		t.Fatal(err)
+	}
+	if stopped != "/v1/runs/run-1/stop" {
+		t.Fatalf("stop path %q", stopped)
 	}
 }
 
