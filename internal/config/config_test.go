@@ -53,6 +53,7 @@ func TestYAMLOnlySettingsAreNotFlags(t *testing.T) {
 		{"--system-prompt", "other"},
 		{"--api-key", "nope"},
 		{"--state-file", "x"},
+		{"--log-dir", "logs"},
 	} {
 		_, err := ParseArgs(args, io.Discard)
 		if err == nil {
@@ -73,6 +74,59 @@ func TestInstructionsAppendsName(t *testing.T) {
 	}
 	if got := Instructions("Ты {name}, и снова {name}.", "Луна"); got != "Ты Луна, и снова Луна." {
 		t.Fatalf("%q", got)
+	}
+}
+
+func TestDebugFlagOverridesYAML(t *testing.T) {
+	path := writeConfig(t, `
+name: Arona
+debug: false
+log_dir: ~/.local/state/arona/logs
+hermes:
+  url: http://127.0.0.1:8642
+  api_key: secret
+`)
+	cfg, err := Load(Flags{ConfigPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Debug {
+		t.Fatal("debug enabled from yaml false")
+	}
+	flags, err := ParseArgs([]string{"--config", path, "--debug"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(flags)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Debug {
+		t.Fatal("--debug did not enable debug mode")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.LogDir != filepath.Join(home, ".local/state/arona/logs") {
+		t.Fatalf("log dir %q", cfg.LogDir)
+	}
+}
+
+func TestDebugFromYAML(t *testing.T) {
+	path := writeConfig(t, `
+name: Arona
+debug: true
+hermes:
+  url: http://127.0.0.1:8642
+  api_key: secret
+`)
+	cfg, err := Load(Flags{ConfigPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.Debug {
+		t.Fatal("debug: true was not loaded")
 	}
 }
 

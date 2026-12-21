@@ -13,6 +13,7 @@ import (
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
+	applog "git.mavoxium.org/Mavotronik/Arona-AI/internal/log"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/session"
 )
 
@@ -22,6 +23,7 @@ type Options struct {
 	In         io.Reader
 	Out        io.Writer
 	Err        io.Writer
+	Log        *applog.Logger
 }
 
 // Run is the text dialog. Hermes or model failures are printed and the prompt returns.
@@ -46,8 +48,13 @@ func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opti
 	cancel()
 	if checkErr != nil {
 		fmt.Fprintln(opt.Err, checkErr)
-	} else if err := openSession(ctx, cfg, client, opt, &state); err != nil {
-		fmt.Fprintln(opt.Err, err)
+		opt.Log.Warning(checkErr.Error())
+	} else {
+		opt.Log.Info("Hermes доступен")
+		if err := openSession(ctx, cfg, client, opt, &state); err != nil {
+			fmt.Fprintln(opt.Err, err)
+			opt.Log.Error(err.Error())
+		}
 	}
 
 	sc := bufio.NewScanner(opt.In)
@@ -70,12 +77,16 @@ func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opti
 		case "/quit", "/exit":
 			return nil
 		case "/new":
-			if err := startNew(ctx, cfg, client, opt.Out, &state); err != nil {
+			if err := startNew(ctx, cfg, client, opt, &state); err != nil {
 				fmt.Fprintln(opt.Err, err)
+				opt.Log.Error(err.Error())
 			}
+		case "/logs":
+			showLogs(opt)
 		default:
 			if err := turn(ctx, cfg, client, opt, &state, line); err != nil {
 				fmt.Fprintln(opt.Err, err)
+				logTurnError(opt.Log, err)
 			}
 		}
 	}
@@ -83,7 +94,7 @@ func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opti
 
 func openSession(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State) error {
 	if opt.NewSession {
-		return startNew(ctx, cfg, client, opt.Out, state)
+		return startNew(ctx, cfg, client, opt, state)
 	}
 	if state.SessionID == "" {
 		return nil
@@ -91,6 +102,7 @@ func openSession(ctx context.Context, cfg config.Config, client *hermes.Client, 
 	msgs, err := loadMessages(ctx, cfg, client, state.SessionID)
 	if errors.Is(err, hermes.ErrNotFound) {
 		fmt.Fprintln(opt.Err, "Сессия не найдена.")
+		opt.Log.Warning("Сессия не найдена.")
 		state.SessionID = ""
 		return session.Save(cfg.StateFile, *state)
 	}
@@ -98,11 +110,12 @@ func openSession(ctx context.Context, cfg config.Config, client *hermes.Client, 
 		return err
 	}
 	fmt.Fprintf(opt.Out, "Сессия %s\n", state.SessionID)
+	opt.Log.Info("Сессия " + state.SessionID)
 	printHistory(opt.Out, cfg.Name, msgs)
 	return nil
 }
 
-func startNew(ctx context.Context, cfg config.Config, client *hermes.Client, out io.Writer, state *session.State) error {
+func startNew(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State) error {
 	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	id, err := client.CreateSession(reqCtx, "")
@@ -113,29 +126,56 @@ func startNew(ctx context.Context, cfg config.Config, client *hermes.Client, out
 	if err := session.Save(cfg.StateFile, *state); err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Новая сессия %s\n", id)
+	fmt.Fprintf(opt.Out, "Новая сессия %s\n", id)
+	opt.Log.Info("Новая сессия " + id)
 	return nil
 }
 
 func turn(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State, text string) error {
 	if state.SessionID == "" {
-		if err := startNew(ctx, cfg, client, opt.Out, state); err != nil {
+		if err := startNew(ctx, cfg, client, opt, state); err != nil {
 			return err
 		}
 	}
+	opt.Log.Dialog("Вы: " + text)
 	err := chat(ctx, cfg, client, opt, state.SessionID, text)
 	if !errors.Is(err, hermes.ErrNotFound) {
 		return err
 	}
 	fmt.Fprintln(opt.Err, "Сессия не найдена.")
+	opt.Log.Warning("Сессия не найдена.")
 	state.SessionID = ""
 	if err := session.Save(cfg.StateFile, *state); err != nil {
 		return err
 	}
-	if err := startNew(ctx, cfg, client, opt.Out, state); err != nil {
+	if err := startNew(ctx, cfg, client, opt, state); err != nil {
 		return err
 	}
 	return chat(ctx, cfg, client, opt, state.SessionID, text)
+}
+
+func showLogs(opt Options) {
+	if opt.Log == nil {
+		fmt.Fprintln(opt.Out, "Лога за сегодня нет.")
+		return
+	}
+	raw, err := os.ReadFile(opt.Log.TodayPath())
+	if err != nil {
+		fmt.Fprintln(opt.Out, "Лога за сегодня нет.")
+		return
+	}
+	opt.Out.Write(raw)
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		fmt.Fprintln(opt.Out)
+	}
+}
+
+func logTurnError(logger *applog.Logger, err error) {
+	if strings.Contains(err.Error(), "ход превысил") {
+		logger.Warning(err.Error())
+		return
+	}
+	logger.Error(err.Error())
 }
 
 func instructions(cfg config.Config) string {
@@ -145,15 +185,16 @@ func instructions(cfg config.Config) string {
 func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, sessionID, text string) error {
 	reqCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
-	view := &printer{out: opt.Out, name: cfg.Name}
+	view := &printer{out: opt.Out, name: cfg.Name, log: opt.Log}
 	err := client.Chat(reqCtx, sessionID, text, instructions(cfg), hermes.Events{
 		Delta:     view.delta,
 		Assistant: view.assistant,
-		End:       view.breakLine,
+		End:       view.finish,
 		Tool:      view.tool,
 		Problem: func(text string) {
 			view.breakLine()
 			fmt.Fprintln(opt.Err, text)
+			opt.Log.Error(text)
 		},
 	})
 	view.breakLine()
@@ -192,9 +233,11 @@ func printHistory(out io.Writer, name string, msgs []hermes.Message) {
 }
 
 type printer struct {
-	out  io.Writer
-	name string
-	mid  bool
+	out    io.Writer
+	name   string
+	mid    bool
+	answer strings.Builder
+	log    *applog.Logger
 }
 
 func (p *printer) delta(s string) {
@@ -202,12 +245,15 @@ func (p *printer) delta(s string) {
 		fmt.Fprintf(p.out, "%s: ", p.name)
 		p.mid = true
 	}
+	p.answer.WriteString(s)
 	fmt.Fprint(p.out, s)
 }
 
 func (p *printer) assistant(s string) {
 	p.breakLine()
-	fmt.Fprintf(p.out, "%s: %s\n", p.name, strings.TrimRight(s, "\n"))
+	text := strings.TrimRight(s, "\n")
+	fmt.Fprintf(p.out, "%s: %s\n", p.name, text)
+	p.log.Dialog(p.name + ": " + text)
 }
 
 func (p *printer) tool(phase, name, preview string) {
@@ -220,11 +266,21 @@ func (p *printer) tool(phase, name, preview string) {
 		line += ": " + clip(preview, 2000)
 	}
 	fmt.Fprintln(p.out, line)
+	p.log.Debug(line)
+	p.log.Dialog(line)
+}
+
+func (p *printer) finish() {
+	p.breakLine()
 }
 
 func (p *printer) breakLine() {
 	if p.mid {
 		fmt.Fprintln(p.out)
+		if p.answer.Len() > 0 {
+			p.log.Dialog(p.name + ": " + p.answer.String())
+			p.answer.Reset()
+		}
 		p.mid = false
 	}
 }

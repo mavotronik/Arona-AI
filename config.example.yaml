@@ -1,5 +1,6 @@
 # --name перекрывает name, --hermes-url перекрывает hermes.url.
-# system_prompt, timeout, api_key и state_file задаются только здесь.
+# system_prompt, timeout, api_key, state_file и log_dir задаются только здесь.
+# debug: true включает дебаг-режим. Флаг --debug перекрывает это значение.
 
 name: Arona
 system_prompt: |
@@ -9,3 +10,5 @@ hermes:
   api_key: change-me
 timeout: 15m
 state_file: ~/.local/state/arona/session.json
+log_dir: ~/.local/state/arona/logs
+debug: false

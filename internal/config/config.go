@@ -21,6 +21,8 @@ type Config struct {
 	StateFile    string
 	HermesURL    string
 	APIKey       string
+	LogDir       string
+	Debug        bool
 }
 
 // Flags are the command-line overrides. SystemPrompt and Timeout are not flags.
@@ -29,6 +31,7 @@ type Flags struct {
 	Name       string
 	HermesURL  string
 	NewSession bool
+	Debug      bool
 }
 
 type fileConfig struct {
@@ -36,6 +39,8 @@ type fileConfig struct {
 	SystemPrompt string `yaml:"system_prompt"`
 	Timeout      string `yaml:"timeout"`
 	StateFile    string `yaml:"state_file"`
+	LogDir       string `yaml:"log_dir"`
+	Debug        bool   `yaml:"debug"`
 	Hermes       struct {
 		URL    string `yaml:"url"`
 		APIKey string `yaml:"api_key"`
@@ -51,6 +56,7 @@ func ParseArgs(args []string, errOut io.Writer) (Flags, error) {
 	fs.StringVar(&f.Name, "name", "", "имя компаньона, перекрывает yaml")
 	fs.StringVar(&f.HermesURL, "hermes-url", "", "базовый URL Hermes, перекрывает yaml")
 	fs.BoolVar(&f.NewSession, "new", false, "начать новую сессию")
+	fs.BoolVar(&f.Debug, "debug", false, "дебаг-режим, перекрывает yaml")
 	if err := fs.Parse(args); err != nil {
 		return Flags{}, err
 	}
@@ -74,6 +80,11 @@ func Load(flags Flags) (Config, error) {
 		HermesURL:    strings.TrimRight(strings.TrimSpace(file.Hermes.URL), "/"),
 		APIKey:       strings.TrimSpace(file.Hermes.APIKey),
 		StateFile:    strings.TrimSpace(file.StateFile),
+		LogDir:       strings.TrimSpace(file.LogDir),
+		Debug:        file.Debug,
+	}
+	if flags.Debug {
+		cfg.Debug = true
 	}
 	if flags.Name != "" {
 		cfg.Name = strings.TrimSpace(flags.Name)
@@ -113,6 +124,14 @@ func Load(flags Flags) (Config, error) {
 		return Config{}, err
 	}
 	cfg.StateFile = expanded
+	if cfg.LogDir == "" {
+		cfg.LogDir = "~/.local/state/arona/logs"
+	}
+	logDir, err := expandHome(cfg.LogDir)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.LogDir = logDir
 	return cfg, nil
 }
 

@@ -18,6 +18,7 @@ import (
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
+	applog "git.mavoxium.org/Mavotronik/Arona-AI/internal/log"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/session"
 )
 
@@ -305,13 +306,96 @@ func TestMissingSessionStartsAnother(t *testing.T) {
 	}
 }
 
+func TestLogsPrintsToday(t *testing.T) {
+	f := &fake{}
+	srv := f.serve(t)
+	defer srv.Close()
+	cfg := testConfig(t, srv.URL)
+	logger, err := applog.Open(cfg.LogDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logger.Close()
+	var out bytes.Buffer
+	err = Run(context.Background(), cfg, hermes.New(srv.URL, "secret"), Options{
+		In:  strings.NewReader("/logs\n/quit\n"),
+		Out: &out,
+		Err: &bytes.Buffer{},
+		Log: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := out.String()
+	if !strings.Contains(text, "INFO") || !strings.Contains(text, "\033[32m") {
+		t.Fatalf("logs output:\n%s", text)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.chats) != 0 {
+		t.Fatalf("/logs started a turn: %v", f.chats)
+	}
+}
+
+func TestDialogFileOnlyInDebug(t *testing.T) {
+	f := &fake{}
+	srv := f.serve(t)
+	defer srv.Close()
+
+	cfg := testConfig(t, srv.URL)
+	logger, err := applog.Open(cfg.LogDir, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Run(context.Background(), cfg, hermes.New(srv.URL, "secret"), Options{
+		In:  strings.NewReader("покажи файлы\n/quit\n"),
+		Out: &bytes.Buffer{},
+		Err: &bytes.Buffer{},
+		Log: logger,
+	})
+	logger.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	day := time.Now().Format("2006-01-02")
+	if _, err := os.Stat(filepath.Join(cfg.LogDir, "dialog-"+day+".log")); !os.IsNotExist(err) {
+		t.Fatal("dialog file created outside debug mode")
+	}
+
+	cfg.Debug = true
+	logger, err = applog.Open(cfg.LogDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Run(context.Background(), cfg, hermes.New(srv.URL, "secret"), Options{
+		In:  strings.NewReader("покажи файлы\n/quit\n"),
+		Out: &bytes.Buffer{},
+		Err: &bytes.Buffer{},
+		Log: logger,
+	})
+	logger.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(cfg.LogDir, "dialog-"+day+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	if !strings.Contains(text, "Вы: покажи файлы") || !strings.Contains(text, "Луна: готово") || !strings.Contains(text, "[tool] completed terminal: main.go") {
+		t.Fatalf("dialog %q", text)
+	}
+}
+
 func testConfig(t *testing.T, url string) config.Config {
 	t.Helper()
+	dir := t.TempDir()
 	return config.Config{
 		Name:         "Луна",
 		SystemPrompt: "Ты {name}.",
 		Timeout:      time.Minute,
-		StateFile:    filepath.Join(t.TempDir(), "session.json"),
+		StateFile:    filepath.Join(dir, "session.json"),
+		LogDir:       filepath.Join(dir, "logs"),
 		HermesURL:    url,
 		APIKey:       "secret",
 	}
