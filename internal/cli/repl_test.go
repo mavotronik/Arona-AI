@@ -330,6 +330,23 @@ func TestLogsPrintsToday(t *testing.T) {
 	if !strings.Contains(text, "INFO") || !strings.Contains(text, "\033[32m") {
 		t.Fatalf("logs output:\n%s", text)
 	}
+	day := time.Now().Format("2006-01-02")
+	if err := os.WriteFile(filepath.Join(cfg.LogDir, "dialog-"+day+".log"), []byte("Вы: привет\nЛуна: здесь\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	err = Run(context.Background(), cfg, hermes.New(srv.URL, "secret"), Options{
+		In:  strings.NewReader("/logs\n/quit\n"),
+		Out: &out,
+		Err: &bytes.Buffer{},
+		Log: logger,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "Вы: привет") || !strings.Contains(out.String(), "Луна: здесь") {
+		t.Fatalf("dialog log missing from /logs:\n%s", out.String())
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if len(f.chats) != 0 {
@@ -384,6 +401,14 @@ func TestDialogFileOnlyInDebug(t *testing.T) {
 	text := string(raw)
 	if !strings.Contains(text, "Вы: покажи файлы") || !strings.Contains(text, "Луна: готово") || !strings.Contains(text, "[tool] completed terminal: main.go") {
 		t.Fatalf("dialog %q", text)
+	}
+	system, err := os.ReadFile(filepath.Join(cfg.LogDir, day+".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logged := string(system)
+	if !strings.Contains(logged, "Вы: покажи файлы") || !strings.Contains(logged, "Луна: готово") {
+		t.Fatalf("system log missing a side of the dialog: %q", logged)
 	}
 }
 

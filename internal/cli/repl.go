@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -136,6 +137,7 @@ func turn(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opt
 			return err
 		}
 	}
+	opt.Log.Info("Вы: " + text)
 	opt.Log.Dialog("Вы: " + text)
 	err := chat(ctx, cfg, client, opt, state.SessionID, text)
 	if !errors.Is(err, hermes.ErrNotFound) {
@@ -165,6 +167,16 @@ func showLogs(opt Options) {
 	}
 	opt.Out.Write(raw)
 	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		fmt.Fprintln(opt.Out)
+	}
+	today := opt.Log.TodayPath()
+	dialog := filepath.Join(filepath.Dir(today), "dialog-"+strings.TrimSuffix(filepath.Base(today), ".log")+".log")
+	extra, err := os.ReadFile(dialog)
+	if err != nil {
+		return
+	}
+	opt.Out.Write(extra)
+	if len(extra) > 0 && extra[len(extra)-1] != '\n' {
 		fmt.Fprintln(opt.Out)
 	}
 }
@@ -252,6 +264,7 @@ func (p *printer) assistant(s string) {
 	p.breakLine()
 	text := strings.TrimRight(s, "\n")
 	fmt.Fprintf(p.out, "%s: %s\n", p.name, text)
+	p.log.Info(p.name + ": " + text)
 	p.log.Dialog(p.name + ": " + text)
 }
 
@@ -277,7 +290,9 @@ func (p *printer) breakLine() {
 	if p.mid {
 		fmt.Fprintln(p.out)
 		if p.answer.Len() > 0 {
-			p.log.Dialog(p.name + ": " + p.answer.String())
+			reply := p.name + ": " + p.answer.String()
+			p.log.Info(reply)
+			p.log.Dialog(reply)
 			p.answer.Reset()
 		}
 		p.mid = false
