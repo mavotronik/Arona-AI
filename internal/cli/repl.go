@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -57,20 +56,20 @@ func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opti
 		}
 	}
 
-	sc := bufio.NewScanner(opt.In)
+	in := newLineReader(opt.In, opt.Out)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		fmt.Fprint(opt.Out, "> ")
-		if !sc.Scan() {
-			if err := sc.Err(); err != nil {
-				return err
-			}
+		text, err := in.Read()
+		if errors.Is(err, io.EOF) {
 			fmt.Fprintln(opt.Out)
 			return nil
 		}
-		line := strings.TrimSpace(sc.Text())
+		if err != nil {
+			return err
+		}
+		line := strings.TrimSpace(text)
 		switch line {
 		case "":
 			continue
