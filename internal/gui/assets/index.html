@@ -7,9 +7,12 @@
     <style>
         :root {
             color-scheme: dark;
+            --reply-lines: 3;
+            --reply-line: 1.45em;
         }
         html, body {
             margin: 0;
+            width: 100%;
             height: 100%;
             background: #12131a;
             overflow: hidden;
@@ -18,23 +21,44 @@
         }
         .stage {
             display: flex;
-            align-items: flex-end;
-            justify-content: center;
+            flex-direction: column;
+            align-items: center;
+            width: 100%;
             height: 100%;
-            padding: 12px;
+            padding: 28px 16px 20px;
             box-sizing: border-box;
+            gap: 12px;
         }
         #avatar {
-            max-width: 100%;
-            max-height: 100%;
+            flex: 1 1 auto;
+            min-height: 0;
+            width: 100%;
             object-fit: contain;
             object-position: bottom center;
             filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
         }
+        #reply {
+            flex: 0 0 auto;
+            width: 100%;
+            overflow-x: hidden;
+            overflow-y: auto;
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+        }
+        #reply:focus {
+            outline: none;
+        }
+        #reply-text {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+            text-align: center;
+            color: #f4f6fb;
+            font: 16px/var(--reply-line) system-ui, sans-serif;
+        }
         #state {
             position: fixed;
             left: 12px;
-            bottom: 10px;
+            top: 8px;
             font: 12px/1.4 system-ui, sans-serif;
             color: rgba(255, 255, 255, 0.45);
             letter-spacing: 0.04em;
@@ -45,20 +69,45 @@
 <body>
 <div class="stage">
     <img id="avatar" alt="" draggable="false">
+    <div id="reply" tabindex="0"><div id="reply-text"></div></div>
 </div>
 <div id="state"></div>
 <script type="module">
     import * as wails from "/wails/runtime.js";
 
     const avatar = document.getElementById("avatar");
+    const replyBox = document.getElementById("reply");
+    const reply = document.getElementById("reply-text");
     const stateLabel = document.getElementById("state");
+    let stickToBottom = true;
+    let applyingReply = false;
+
+    function lineHeight() {
+        return parseFloat(getComputedStyle(reply).lineHeight) || 23;
+    }
+
+    function atBottom() {
+        return replyBox.scrollHeight - replyBox.scrollTop - replyBox.clientHeight < 4;
+    }
+
+    function scrollReply(delta) {
+        replyBox.scrollTop += delta;
+        stickToBottom = atBottom();
+    }
+
+    function eventData(event) {
+        if (event && typeof event === "object" && "data" in event) {
+            return event.data;
+        }
+        return event;
+    }
 
     function frameURL(state) {
         return `/avatar/${encodeURIComponent(state)}.png?ts=${Date.now()}`;
     }
 
     function applyFrame(event) {
-        const raw = event && typeof event === "object" ? event.data : event;
+        const raw = eventData(event);
         const state = typeof raw === "string" ? raw : raw && raw.state;
         if (!state) {
             return;
@@ -67,7 +116,71 @@
         stateLabel.textContent = state;
     }
 
+    function fitReply() {
+        const height = Math.ceil(lineHeight() * 3);
+        replyBox.style.height = height + "px";
+        replyBox.style.flexBasis = height + "px";
+        if (stickToBottom) {
+            replyBox.scrollTop = replyBox.scrollHeight;
+        }
+    }
+
+    function fitStage() {
+        const height = window.innerHeight + "px";
+        document.documentElement.style.height = height;
+        document.body.style.height = height;
+        document.querySelector(".stage").style.height = height;
+        fitReply();
+    }
+
+    function applyReply(event) {
+        const raw = eventData(event);
+        const text = typeof raw === "string" ? raw : "";
+        if (text === "") {
+            stickToBottom = true;
+        }
+        applyingReply = true;
+        reply.textContent = text;
+        fitReply();
+        requestAnimationFrame(() => {
+            if (stickToBottom) {
+                replyBox.scrollTop = replyBox.scrollHeight;
+            }
+            applyingReply = false;
+        });
+    }
+
+    replyBox.addEventListener("scroll", () => {
+        if (applyingReply) {
+            return;
+        }
+        stickToBottom = atBottom();
+    });
+    replyBox.addEventListener("wheel", (event) => {
+        if (replyBox.scrollHeight <= replyBox.clientHeight) {
+            return;
+        }
+        replyBox.scrollTop += event.deltaY;
+        stickToBottom = atBottom();
+        event.preventDefault();
+    }, { passive: false });
+    window.addEventListener("keydown", (event) => {
+        if (event.key !== "ArrowUp" && event.key !== "ArrowDown") {
+            return;
+        }
+        if (replyBox.scrollHeight <= replyBox.clientHeight) {
+            return;
+        }
+        scrollReply(event.key === "ArrowUp" ? -lineHeight() : lineHeight());
+        event.preventDefault();
+    });
+
+    window.addEventListener("resize", fitStage);
+    fitStage();
+    replyBox.focus();
+
     wails.Events.On("avatar:frame", applyFrame);
+    wails.Events.On("avatar:reply", applyReply);
 </script>
 </body>
 </html>

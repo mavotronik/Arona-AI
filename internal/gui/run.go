@@ -81,6 +81,9 @@ func Run(ctx context.Context, hub *avatar.Hub, name string) error {
 	hub.SetEmitter(func(state turn.State) {
 		go win.EmitEvent("avatar:frame", string(state))
 	})
+	hub.SetReplyEmitter(func(text string) {
+		go win.EmitEvent("avatar:reply", text)
+	})
 
 	win.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
 		hub.Notify()

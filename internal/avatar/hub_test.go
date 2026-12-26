@@ -39,6 +39,26 @@ func TestHubSetNotifies(t *testing.T) {
 	}
 }
 
+func TestHubReplyAccumulatesAndClears(t *testing.T) {
+	hub := NewHub(Paths{})
+	var seen []string
+	hub.SetReplyEmitter(func(text string) {
+		seen = append(seen, text)
+	})
+	hub.AppendReply("Привет")
+	hub.AppendReply(", мир")
+	if got := hub.Reply(); got != "Привет, мир" {
+		t.Fatalf("reply %q", got)
+	}
+	hub.ClearReply()
+	if hub.Reply() != "" {
+		t.Fatalf("reply not cleared: %q", hub.Reply())
+	}
+	if len(seen) != 3 || seen[2] != "" {
+		t.Fatalf("notify %v", seen)
+	}
+}
+
 func TestListeningUsesIdleFrame(t *testing.T) {
 	paths := Paths{Idle: "/tmp/idle.png", Thinking: "/tmp/t.png", Speaking: "/tmp/s.png", Error: "/tmp/e.png"}
 	if paths.pathFor(turn.Listening) != paths.Idle {

@@ -217,6 +217,7 @@ func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opt
 	defer stopWatch()
 
 	if opt.Avatar != nil {
+		opt.Avatar.ClearReply()
 		opt.Avatar.Set(turn.Thinking)
 	}
 	var turnErr error
@@ -330,6 +331,9 @@ func (p *printer) delta(s string) {
 	}
 	p.answer.WriteString(s)
 	fmt.Fprint(p.out, s)
+	if p.avatar != nil {
+		p.avatar.AppendReply(s)
+	}
 }
 
 func (p *printer) assistant(s string) {
@@ -338,6 +342,13 @@ func (p *printer) assistant(s string) {
 	fmt.Fprintf(p.out, "%s: %s\n", p.name, text)
 	p.log.Info(p.name + ": " + text)
 	p.log.Dialog(p.name + ": " + text)
+	if p.avatar != nil {
+		if p.avatar.Reply() == "" {
+			p.avatar.SetReply(text)
+		} else {
+			p.avatar.AppendReply("\n" + text)
+		}
+	}
 }
 
 func (p *printer) tool(phase, name, preview string) {
