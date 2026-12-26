@@ -130,6 +130,35 @@ hermes:
 	}
 }
 
+func TestGUIFlagParsed(t *testing.T) {
+	flags, err := ParseArgs([]string{"--gui"}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !flags.GUI {
+		t.Fatal("--gui not parsed")
+	}
+}
+
+func TestAvatarPathsSkippedWithoutGUI(t *testing.T) {
+	cfg := Config{Avatar: Avatar{Idle: "/nope.png"}}
+	if err := AvatarPaths(cfg, false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAvatarPathsRequireFilesWithGUI(t *testing.T) {
+	dir := t.TempDir()
+	idle := filepath.Join(dir, "idle.png")
+	if err := os.WriteFile(idle, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := Config{Avatar: Avatar{Idle: idle}}
+	if err := AvatarPaths(cfg, true); err == nil {
+		t.Fatal("expected missing thinking/speaking/error")
+	}
+}
+
 func TestStateFileExpandsHome(t *testing.T) {
 	path := writeConfig(t, `
 name: Arona

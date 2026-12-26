@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Arona</title>
+    <style>
+        :root {
+            color-scheme: dark;
+        }
+        html, body {
+            margin: 0;
+            height: 100%;
+            background: #12131a;
+            overflow: hidden;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        .stage {
+            display: flex;
+            align-items: flex-end;
+            justify-content: center;
+            height: 100%;
+            padding: 12px;
+            box-sizing: border-box;
+        }
+        #avatar {
+            max-width: 100%;
+            max-height: 100%;
+            object-fit: contain;
+            object-position: bottom center;
+            filter: drop-shadow(0 8px 24px rgba(0, 0, 0, 0.45));
+        }
+        #state {
+            position: fixed;
+            left: 12px;
+            bottom: 10px;
+            font: 12px/1.4 system-ui, sans-serif;
+            color: rgba(255, 255, 255, 0.45);
+            letter-spacing: 0.04em;
+            text-transform: uppercase;
+        }
+    </style>
+</head>
+<body>
+<div class="stage">
+    <img id="avatar" alt="" draggable="false">
+</div>
+<div id="state"></div>
+<script type="module">
+    import * as wails from "/wails/runtime.js";
+
+    const avatar = document.getElementById("avatar");
+    const stateLabel = document.getElementById("state");
+
+    function frameURL(state) {
+        return `/avatar/${encodeURIComponent(state)}.png?ts=${Date.now()}`;
+    }
+
+    function applyFrame(event) {
+        const raw = event && typeof event === "object" ? event.data : event;
+        const state = typeof raw === "string" ? raw : raw && raw.state;
+        if (!state) {
+            return;
+        }
+        avatar.src = frameURL(state);
+        stateLabel.textContent = state;
+    }
+
+    wails.Events.On("avatar:frame", applyFrame);
+</script>
+</body>
+</html>

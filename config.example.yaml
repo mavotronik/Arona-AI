@@ -12,3 +12,8 @@ timeout: 15m
 state_file: ~/.local/state/arona/session.json
 log_dir: ~/.local/state/arona/logs
 debug: false
+avatar:
+  idle: ~/arona-images/Arona_01.png
+  thinking: ~/arona-images/Arona_99.png
+  speaking: ~/arona-images/Arona_02.png
+  error: ~/arona-images/Arona_06.png

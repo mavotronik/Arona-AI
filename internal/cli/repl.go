@@ -12,11 +12,13 @@ import (
 	"sync"
 	"time"
 
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/avatar"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/config"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
 	applog "git.mavoxium.org/Mavotronik/Arona-AI/internal/log"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/session"
+	"git.mavoxium.org/Mavotronik/Arona-AI/internal/turn"
 )
 
 // Options controls one REPL run.
@@ -26,6 +28,7 @@ type Options struct {
 	Out        io.Writer
 	Err        io.Writer
 	Log        *applog.Logger
+	Avatar     *avatar.Hub
 }
 
 // Run is the text dialog. Hermes or model failures are printed and the prompt returns.
@@ -86,7 +89,7 @@ func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opti
 		case "/logs":
 			showLogs(opt)
 		default:
-			if err := turn(ctx, cfg, client, opt, &state, line); err != nil {
+			if err := runTurn(ctx, cfg, client, opt, &state, line); err != nil {
 				fmt.Fprintln(opt.Err, err)
 				logTurnError(opt.Log, err)
 			}
@@ -133,7 +136,7 @@ func startNew(ctx context.Context, cfg config.Config, client *hermes.Client, opt
 	return nil
 }
 
-func turn(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State, text string) error {
+func runTurn(ctx context.Context, cfg config.Config, client *hermes.Client, opt Options, state *session.State, text string) error {
 	if state.SessionID == "" {
 		if err := startNew(ctx, cfg, client, opt, state); err != nil {
 			return err
@@ -213,7 +216,22 @@ func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opt
 	})
 	defer stopWatch()
 
-	view := &printer{out: opt.Out, name: cfg.Name, log: opt.Log}
+	if opt.Avatar != nil {
+		opt.Avatar.Set(turn.Thinking)
+	}
+	var turnErr error
+	defer func() {
+		if opt.Avatar == nil {
+			return
+		}
+		if turnErr != nil && !errors.Is(turnErr, errInterrupted) {
+			opt.Avatar.Set(turn.Error)
+			time.Sleep(400 * time.Millisecond)
+		}
+		opt.Avatar.Set(turn.Idle)
+	}()
+
+	view := &printer{out: opt.Out, name: cfg.Name, log: opt.Log, avatar: opt.Avatar}
 	err := client.Chat(reqCtx, sessionID, text, instructions(cfg), hermes.Events{
 		Delta:     view.delta,
 		Assistant: view.assistant,
@@ -232,11 +250,14 @@ func chat(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opt
 	})
 	view.breakLine()
 	if reqCtx.Err() == context.Canceled && ctx.Err() == nil {
+		turnErr = errInterrupted
 		return errInterrupted
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		turnErr = err
 		return fmt.Errorf("ход превысил %s", cfg.Timeout)
 	}
+	turnErr = err
 	return err
 }
 
@@ -289,14 +310,20 @@ func printHistory(out io.Writer, name string, msgs []hermes.Message) {
 }
 
 type printer struct {
-	out    io.Writer
-	name   string
-	mid    bool
-	answer strings.Builder
-	log    *applog.Logger
+	out      io.Writer
+	name     string
+	mid      bool
+	speaking bool
+	answer   strings.Builder
+	log      *applog.Logger
+	avatar   *avatar.Hub
 }
 
 func (p *printer) delta(s string) {
+	if p.avatar != nil && !p.speaking {
+		p.avatar.Set(turn.Speaking)
+		p.speaking = true
+	}
 	if !p.mid {
 		fmt.Fprintf(p.out, "%s: ", p.name)
 		p.mid = true

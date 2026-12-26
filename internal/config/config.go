@@ -13,6 +13,14 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// Avatar holds yaml-only PNG paths for turn frames.
+type Avatar struct {
+	Idle     string
+	Thinking string
+	Speaking string
+	Error    string
+}
+
 // Config is the running configuration: yaml values with flag overrides applied.
 type Config struct {
 	Name         string
@@ -23,6 +31,7 @@ type Config struct {
 	APIKey       string
 	LogDir       string
 	Debug        bool
+	Avatar       Avatar
 }
 
 // Flags are the command-line overrides. SystemPrompt and Timeout are not flags.
@@ -32,6 +41,7 @@ type Flags struct {
 	HermesURL  string
 	NewSession bool
 	Debug      bool
+	GUI        bool
 }
 
 type fileConfig struct {
@@ -45,6 +55,12 @@ type fileConfig struct {
 		URL    string `yaml:"url"`
 		APIKey string `yaml:"api_key"`
 	} `yaml:"hermes"`
+	Avatar struct {
+		Idle     string `yaml:"idle"`
+		Thinking string `yaml:"thinking"`
+		Speaking string `yaml:"speaking"`
+		Error    string `yaml:"error"`
+	} `yaml:"avatar"`
 }
 
 // ParseArgs reads arona flags. --system-prompt and --timeout are rejected.
@@ -57,6 +73,7 @@ func ParseArgs(args []string, errOut io.Writer) (Flags, error) {
 	fs.StringVar(&f.HermesURL, "hermes-url", "", "базовый URL Hermes, перекрывает yaml")
 	fs.BoolVar(&f.NewSession, "new", false, "начать новую сессию")
 	fs.BoolVar(&f.Debug, "debug", false, "дебаг-режим, перекрывает yaml")
+	fs.BoolVar(&f.GUI, "gui", false, "окно с PNG-персонажем")
 	if err := fs.Parse(args); err != nil {
 		return Flags{}, err
 	}
@@ -82,6 +99,12 @@ func Load(flags Flags) (Config, error) {
 		StateFile:    strings.TrimSpace(file.StateFile),
 		LogDir:       strings.TrimSpace(file.LogDir),
 		Debug:        file.Debug,
+		Avatar: Avatar{
+			Idle:     strings.TrimSpace(file.Avatar.Idle),
+			Thinking: strings.TrimSpace(file.Avatar.Thinking),
+			Speaking: strings.TrimSpace(file.Avatar.Speaking),
+			Error:    strings.TrimSpace(file.Avatar.Error),
+		},
 	}
 	if flags.Debug {
 		cfg.Debug = true
@@ -132,7 +155,67 @@ func Load(flags Flags) (Config, error) {
 		return Config{}, err
 	}
 	cfg.LogDir = logDir
+	if err := applyAvatarDefaults(&cfg.Avatar); err != nil {
+		return Config{}, err
+	}
 	return cfg, nil
+}
+
+func applyAvatarDefaults(a *Avatar) error {
+	if strings.TrimSpace(a.Idle) == "" {
+		a.Idle = "~/arona-images/Arona_01.png"
+	}
+	if strings.TrimSpace(a.Thinking) == "" {
+		a.Thinking = "~/arona-images/Arona_99.png"
+	}
+	if strings.TrimSpace(a.Speaking) == "" {
+		a.Speaking = "~/arona-images/Arona_02.png"
+	}
+	if strings.TrimSpace(a.Error) == "" {
+		a.Error = "~/arona-images/Arona_06.png"
+	}
+	for _, ptr := range []*string{&a.Idle, &a.Thinking, &a.Speaking, &a.Error} {
+		expanded, err := expandHome(strings.TrimSpace(*ptr))
+		if err != nil {
+			return err
+		}
+		*ptr = expanded
+	}
+	return nil
+}
+
+// AvatarPaths validates and returns avatar paths when the GUI is enabled.
+func AvatarPaths(cfg Config, gui bool) error {
+	if !gui {
+		return nil
+	}
+	paths := []struct {
+		label string
+		path  string
+	}{
+		{"avatar.idle", cfg.Avatar.Idle},
+		{"avatar.thinking", cfg.Avatar.Thinking},
+		{"avatar.speaking", cfg.Avatar.Speaking},
+		{"avatar.error", cfg.Avatar.Error},
+	}
+	var missing []string
+	for _, p := range paths {
+		if p.path == "" {
+			missing = append(missing, p.label)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("для --gui задайте в config.yaml: %s", strings.Join(missing, ", "))
+	}
+	for _, p := range paths {
+		if _, err := os.Stat(p.path); err != nil {
+			if os.IsNotExist(err) {
+				return fmt.Errorf("нет файла %s (%s)", p.path, p.label)
+			}
+			return fmt.Errorf("%s: %w", p.label, err)
+		}
+	}
+	return nil
 }
 
 // Instructions is the text sent to Hermes on every turn.
