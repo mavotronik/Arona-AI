@@ -42,6 +42,9 @@ func Run(ctx context.Context, cfg config.Config, client *hermes.Client, opt Opti
 	if opt.Err == nil {
 		opt.Err = os.Stderr
 	}
+	if file, ok := opt.In.(*os.File); ok {
+		EnsureCooked(file)
+	}
 
 	state, err := session.Load(cfg.StateFile)
 	if err != nil {

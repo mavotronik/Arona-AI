@@ -5,6 +5,8 @@ package gui
 import (
 	"context"
 	"embed"
+	"io"
+	"log/slog"
 	"runtime"
 	"sync"
 
@@ -51,6 +53,7 @@ func Run(ctx context.Context, hub *avatar.Hub, name string) error {
 	app := application.New(application.Options{
 		Name:        name,
 		Description: "Arona PNGtuber",
+		Logger:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Assets: application.AssetOptions{
 			Handler: assetsHandler,
 		},

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/avatar"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/buildinfo"
@@ -12,27 +13,34 @@ import (
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/gui"
 	"git.mavoxium.org/Mavotronik/Arona-AI/internal/hermes"
 	applog "git.mavoxium.org/Mavotronik/Arona-AI/internal/log"
+	"golang.org/x/sys/unix"
 )
 
 func main() {
+	os.Exit(run())
+}
+
+func run() int {
 	flags, err := config.ParseArgs(os.Args[1:], os.Stderr)
 	if err != nil {
-		os.Exit(2)
+		return 2
 	}
 	cfg, err := config.Load(flags)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 	if err := config.AvatarPaths(cfg, flags.GUI); err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
+	cli.EnsureCooked(os.Stdin)
+	cli.EnsureCooked(os.Stdout)
 	fmt.Fprintln(os.Stdout, buildinfo.Context())
 	logger, err := applog.Open(cfg.LogDir, cfg.Debug)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
 	defer logger.Close()
 	logger.Info(buildinfo.Context())
@@ -52,8 +60,17 @@ func main() {
 	if flags.GUI {
 		if !gui.Available() {
 			fmt.Fprintf(os.Stderr, "%v\n", gui.ErrUnavailable)
-			os.Exit(1)
+			return 1
 		}
+		defer cli.EnsureCooked(os.Stdin)
+		defer cli.EnsureCooked(os.Stdout)
+		termErr, restoreErr, err := detachGUIStderr(cfg.LogDir)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		defer restoreErr()
+		opt.Err = termErr
 		hub := avatar.NewHub(avatar.Paths{
 			Idle:     cfg.Avatar.Idle,
 			Thinking: cfg.Avatar.Thinking,
@@ -80,7 +97,33 @@ func main() {
 	}
 	if err != nil {
 		logger.Error(err.Error())
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		fmt.Fprintln(opt.Err, err)
+		return 1
 	}
+	return 0
+}
+
+func detachGUIStderr(logDir string) (*os.File, func(), error) {
+	orig, err := unix.Dup(unix.Stderr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("stderr: %w", err)
+	}
+	termErr := os.NewFile(uintptr(orig), "stderr")
+	path := filepath.Join(logDir, "gui-stderr.log")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		termErr.Close()
+		return nil, nil, fmt.Errorf("gui stderr: %w", err)
+	}
+	if err := unix.Dup2(int(file.Fd()), unix.Stderr); err != nil {
+		file.Close()
+		termErr.Close()
+		return nil, nil, fmt.Errorf("gui stderr: %w", err)
+	}
+	os.Stderr = file
+	return termErr, func() {
+		_ = unix.Dup2(orig, unix.Stderr)
+		os.Stderr = termErr
+		_ = file.Close()
+	}, nil
 }
